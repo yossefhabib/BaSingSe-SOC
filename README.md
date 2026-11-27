@@ -58,7 +58,7 @@ The first firewall was **FREEZE**, an old Lenovo Legion gaming laptop running OP
 
 ### Making the lab cable
 
-I crimped the cable between FREEZE and the switch myself: cut the jacket back, untwist and order the pairs, push the head on and crimp it, then check every wire on a tester.
+I crimped the cable between FREEZE and the switch myself: cut the jacket back, untwist and order the pairs, push the head on and crimp it, then check every wire on a tester. This was the first time I've ever done this and it took A LOT of failed attempts.
 
 <img width="3024" height="4032" alt="3 learning to cut and order wires" src="https://github.com/user-attachments/assets/a5f07094-e6f8-4795-99e5-dbf4d5470a6f" />
 
