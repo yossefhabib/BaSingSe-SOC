@@ -1,1 +1,310 @@
-# BaSingSe-SOC
+# BaSingSe SOC
+
+A home security operations lab I built to practise the whole loop: collect the logs, watch the hosts, attack my own machines, write the detection, prove it fires, and write down what it misses.
+
+It runs on a $180 used mini PC with a firewall, a SIEM, host monitoring and a local AI assistant that can query the logs, all as VMs. The attack lab runs on my desktop.
+
+*Status: November 2026. My detailed build notes and configs are in a private repo. This page is the summary.*
+
+---
+
+## At a glance
+
+| | |
+|-|-|
+| **Hypervisor** | Lenovo ThinkCentre M920q (i7-8700T, 32 GB, 1 TB NVMe) running **Proxmox VE 9.2** |
+| **Firewall** | **OPNsense 26.7** as a VM. Every lab connection to the internet goes through it and is logged |
+| **SIEM** | **Graylog 7.2** as a VM, on 24/7 |
+| **Monitoring** | **Checkmk 2.5** as a VM, watching 7 hosts |
+| **AI assistant** | **Hermes Agent** ("Iroh") as a VM. It queries Graylog read-only, using a model that runs locally on my desktop's GPU |
+| **Attack lab** | Hyper-V on my desktop: a Windows Server 2022 domain controller, a Windows 11 target, Kali |
+| **First detection** | Password guessing against RDP (MITRE ATT&CK T1110). Three detections, each tested **2 of 2** |
+
+```mermaid
+flowchart LR
+    HOUSE[House network<br/>10.0.0.0/24]
+    subgraph PVE[BaSingSe: Proxmox VE on the M920q]
+        FW[OPNsense<br/>firewall]
+        GL[Graylog<br/>SIEM]
+        CMK[Checkmk<br/>monitoring]
+        IROH[Iroh<br/>Hermes Agent]
+    end
+    subgraph DESK[JuiceBox: Hyper-V on my desktop]
+        DC[Domain controller]
+        WIN[Windows 11 target]
+        KALI[Kali]
+    end
+    SW[Netgear GS108]
+    HOUSE --- FW
+    FW --- SW --- DESK
+    FW -- firewall logs --> GL
+    DC -- Windows logs --> GL
+    WIN -- Windows logs --> GL
+    KALI -. attacks on an isolated network .-> WIN
+    CMK -. watches .-> FW
+    CMK -. watches .-> GL
+    IROH -- read-only queries --> GL
+```
+
+---
+
+## 1. The first plan, and why I changed it
+
+The first firewall was **FREEZE**, an old Lenovo Legion gaming laptop running OPNsense on bare metal. It kept the lab VMs' internet traffic off the house network, behind a Netgear GS108 switch and a USB network adapter.
+
+[1 FREEZE and the lab network gear photo here]
+
+### Making the lab cable
+
+I crimped the cable between FREEZE and the switch myself: cut the jacket back, untwist and order the pairs, push the head on and crimp it, then check every wire on a tester.
+
+[2 learning to cut and order wires photo here]
+
+[3 added the ethernet head on photo here]
+
+[4 testing ethernet photo here]
+
+### Proving the wall worked
+
+A failed ping isn't proof, so I checked the firewall's own log. Every ping from the lab to the house hit the named rule `Block Lab to home`.
+
+[5 blocked ping logs photo here]
+
+### Why FREEZE didn't last
+
+- **The USB NIC kept disconnecting and reconnecting under FreeBSD.** The default driver made the adapter drop off in a loop. Switching it to a different USB mode at early boot fixed it.
+- **The laptop couldn't grow into a SIEM host.** Before I committed to running everything on it, I checked the memory: both slots were already full at 16 GB, and it had lid-switch and old-battery workarounds to run 24/7. A SIEM has to be on all the time, and Graylog's search backend wants memory.
+
+[6 FREEZE OPNsense console photo here]
+
+So I replanned around a dedicated box. FREEZE stayed untouched as the rollback until the new firewall had proved itself, and then I retired it.
+
+## 2. The hardware
+
+- **ThinkCentre M920q, bought it used for $180.** It was listed as a 16 GB but when I plugged it in and checked, it had 32 GB! A very pleasant surprise however the storage went the other way: listed at 512 GB, it arrived with 256 GB which in my situation wasn't that big a deal since it wasn't getting swapped either way.
+- **Proxmox VE 9.2** instead of Ubuntu + KVM: same hypervisor underneath, but adding a guest takes minutes in the web UI, and snapshots and scheduled backups are built in.
+- **The USB NIC from FREEZE moved over.** I planned a PCIe riser and a dual-port Intel card. On Linux the same USB adapter has been stable, so I didn't buy them.
+
+### The NVMe upgrade
+
+The M920q arrived with a 256 GB drive. I raw-cloned the boot drive onto a **1 TB Samsung 990 PRO** in a USB docking station, then swapped it in. I kept the old drive as a rollback.
+
+[7 cloning the drive onto the new ssd with a docking station photo here]
+
+[8 Upgraded basingses storage photo here]
+
+[9 Proxmox installer photo here]
+
+### How the Netgear GS108 splits the traffic
+
+The switch is unmanaged and carries only lab traffic. The house never touches it.
+
+| Traffic | Path | Touches the GS108? |
+|-|-|-|
+| House devices, my desktop itself | ISP gateway, house network | No |
+| Lab VMs going to the internet | Lab VM → desktop's second USB NIC → **GS108** → BaSingSe's USB NIC → OPNsense LAN → out | **Yes** |
+| Attacks (Kali → Windows target) | A Hyper-V internal switch inside my desktop | No, never leaves the desktop |
+| Management (Proxmox, Graylog, Checkmk, Iroh) | A bridge inside BaSingSe with no physical port | No |
+
+My desktop has no address on the lab side of the switch, so the lab VMs can reach the internet without being able to reach the desktop.
+
+## 3. The firewall and the lockdown
+
+Four networks, all private ranges:
+
+| Network | Range | What's on it |
+|-|-|-|
+| House | 10.0.0.0/24 | Home devices; the firewall's WAN side |
+| Lab external | 10.20.0.0/24 | The lab VMs' route to the internet, **blocked from the house** |
+| MON (management) | 10.40.0.0/24 | Proxmox, Graylog, Checkmk, Iroh. Exists only inside BaSingSe |
+| Lab internal | 192.168.100.0/24 | VM-to-VM and all attack traffic |
+
+The rules I care most about:
+
+- **The hypervisor has no IP on the house or lab networks.** It lives only on MON.
+- **All admin access goes through logged port forwards** on the firewall, and only from two named machines on my home network.
+- **MON can't reach the house or the lab**, except for two passes, each with a logged rule of its own: Checkmk to its agents, and Iroh to the local model.
+- **The lab can't reach any of it.** From Kali, the firewall GUI, Proxmox and everything on MON time out.
+
+### The rule I forgot to apply
+
+I wrote the new MON rules, pinged the firewall from the hypervisor, and got nothing. The rules were right. I just hadn't clicked **Apply**. In OPNsense a rule does nothing until you do.
+
+[10 Failed, didnt go through after setting up the rules photo here]
+
+[11 Opp forgot to apply the rules, all good now photo here]
+
+### Admin access and MON rules
+
+Every admin path is a Destination NAT forward on the firewall's WAN address, limited to named source machines and logged.
+
+[12 Destination NAT list photo here]
+
+[13 Updated the firewall rules photo here]
+
+### Testing it from the attacker's side
+
+From Kali, the firewall GUI, the hypervisor and MON all time out, while the internet and DNS still work. A port scan of Graylog's ingest and API ports comes back `filtered`: only the two Windows lab VMs may ship logs to it.
+
+[14 Making sure that kali cant reach opnsense now photo here]
+
+[15 Nmap port check firwall photo here]
+
+## 4. Graylog: logs from everywhere
+
+Graylog runs in its own VM (Graylog, Data Node and MongoDB in Docker on Ubuntu), with a separate 100 GB data disk.
+
+| Stream | Source | How it arrives |
+|-|-|-|
+| OPNsense Firewall | Every firewall decision | Syslog, split into fields by a Graylog pipeline |
+| Windows Events | The DC and the Windows 11 target | Winlogbeat, managed centrally with Graylog Sidecar |
+| JuiceBox Host | My desktop (Security and System logs) | Sidecar + Winlogbeat |
+| MiniJuiceBox | My Linux mini server | Filebeat |
+
+**About 90% of the raw firewall log was noise:** blocked multicast and broadcast chatter from the house network. A four-stage pipeline splits each firewall line into fields (action, interface, zone, addresses, ports) and drops the noise, which kept the real blocked traffic visible and the disk small.
+
+[16 So much noise from WAN photo here]
+
+[17 Greylog pipeline stages photo here]
+
+[18 First graylog agents up and running photo here]
+
+## 5. Checkmk and backups
+
+- **Checkmk Community 2.5** watches **7 hosts**: Proxmox through a read-only API user, OPNsense over SNMPv3 (MON only, Checkmk only), and agents on the Graylog, Checkmk and Iroh VMs, my desktop and my Linux mini server.
+- **Proxmox backups run nightly in two jobs:** one for the firewall and Graylog, one for Checkmk and Iroh. They're on the same disk for now, so they protect against my mistakes, not against the disk failing. An off-box copy is on the roadmap.
+
+[19 all 7 hosts are up and running on checkmk photo here]
+
+## 6. Iroh: a local AI assistant for the SIEM
+
+Iroh is **Hermes Agent** in its own VM, connected to **Graylog's built-in MCP server** through a read-only account. I can ask it plain questions ("how many failed logons in the last day, and from where?") from a terminal or a small web console with quick reports.
+
+- **The model runs on my own GPU** (a 12 GB card, through Ollama). Logs never leave the house.
+- **Read-only by design:** a Graylog Reader role, Hermes's other tools switched off, and nothing scheduled or unattended.
+- **It has a Pause button.** The same GPU makes the daily cybersecurity news videos for **[JuiceBot](https://github.com/yossefhabib/JuiceBot-AI)**, my automated YouTube Shorts pipeline. Iroh has to step aside every morning so the video run gets the GPU.
+- **What I learned:** Hermes needs at least a 64K-token context, which ruled out the bigger models on a 12 GB card. Out of two that fit, `gemma4` won a bake-off. And a local model will give a confident wrong answer (it once "worked out" an uptime from data that has no uptime in it). So I check anything it tells me against Graylog.
+
+### Getting Hermes to talk to Graylog
+
+It didn't connect on the first try. First Graylog answered `403 Not authorized`: the read-only account also needed Graylog's MCP access role. Then Hermes asked for a newer MCP protocol version than Graylog 7.2 speaks. Pinning the protocol header to the version Graylog accepts fixed it, and all 12 Graylog tools showed up.
+
+[20 Fuck hermes wont speak to the graylog mcp photo here]
+
+[21 FINALLY the hermes can speak to the graylog mcp photo here]
+
+[22 first hermes tool call photo here]
+
+### The console
+
+I honestly vibe coded the console. It keeps it personal for me, and it isn't exposed to the internet: it's only reachable from two machines on my home network.
+
+[23 Pausing hermes test photo here]
+
+## 7. First detection: password guessing against RDP (T1110)
+
+Kali brute-forces and sprays RDP on the Windows 11 target. Graylog has to say who attacked, which account, which machine, and whether the attacker got in.
+
+| | Detection | Logic |
+|-|-|-|
+| **A** | Brute force (T1110.001) | 10 or more failed logons for one account from one source in 10 minutes |
+| **B** | Password spray (T1110.003) | One source failing against 5 or more different accounts in 20 minutes |
+| **C** | Follow-up | A successful network or RDP logon to the target from any source not on a baseline allowlist |
+
+Before building anything, I wrote down what I expected each attack to leave behind, and tested each prediction.
+
+### Getting the evidence first
+
+- **Default Windows audit policy hid half the evidence.** Out of the box, neither the DC nor the target logged failed NTLM or Kerberos checks. I turned failure auditing on, on both.
+- **The first failed logon from Kali** confirmed my first two predictions: logon type 3 (not 10), and the source IP and workstation name present on the event.
+
+[24 Turning on failed logins audits on dc and did the same with win target photo here]
+
+[25 used xfreerdp3 to send a failed signin attempt to windows target photo here]
+
+### Building the detection
+
+Each detection is a scheduled Graylog event definition, grouped by attacker IP, account and target host, so the alert says who, against whom, and where.
+
+[26 Event definition summery photo here]
+
+### Running the attacks
+
+Hydra against a local account, nxc against a domain account, and an nxc spray across seven names. The real password was the last entry on each list, so detection C gets a success to catch. (Passwords are blacked out; both accounts were rotated after the runs.)
+
+[27 ran a lil brute force test to see the logs in graylog photo here]
+
+[28 Sent a brute force attack in call to my target pc using nxc photo here]
+
+### Results
+
+Every test ran on two separate days (two passes).
+
+| Test | Expected | Result |
+|-|-|-|
+| Brute force, local account (Hydra) | A, then C on the success | **A 2 of 2**, **C 1 of 1** |
+| Brute force, domain account (nxc) | A, then C on the success | **2 of 2** |
+| Password spray, 7 names (nxc) | B | **B 2 of 2** |
+| B during the brute-force runs | silent | silent |
+| Baseline, normal activity | all silent | highest failed-logon group was 3, well under 10 |
+| Account lockout | none (lab has no lockout policy) | none |
+
+- **Time to alert:** A from 46 s to about 4.5 minutes, B from about 2.5 to 9 minutes, C within one 5-minute cycle. The spread comes from where the attack lands in each alert's schedule.
+- **119 failed logons** across both passes, all from Kali. The dashboard counts matched my run log exactly.
+- **88% "wrong password", 12% "no such user"**, which is what you'd expect from a focused attack plus a spray of made-up names.
+- **Threshold edges** (9 failures stays silent, 10 fires) are confirmed from the alert configuration. My test runs for those overlapped, so I don't count them as tested.
+
+[29 Brute force detected photo here]
+
+[30 Brute force alerts in graylog photo here]
+
+[31 Created a mini widget dashboard page photo here]
+
+### What I found along the way
+
+- **Failed RDP logons are logon type 3, not type 10.** With Network Level Authentication the password is checked before a desktop session exists. Rules that filter on type 10 miss these attacks.
+- **Log shipping lag decides how an alert must be scheduled.** Events arrived ~1–15 s late on a warm VM and ~70 s late right after boot. Each alert searches a window twice as long as its interval, so nothing falls between checks. The cost is that each attack raises two events.
+- **Windows writes the username exactly as the attacker typed it.** `JDOE` and `jdoe` count as different accounts, which splits a brute-force count. The fix is to lower-case usernames in the pipeline (not built yet).
+- **Tools leave their own noise.** nxc added a failed logon as `user` on every run, so I count attempts from the logs, not the wordlist.
+- **4625 on the target beats 4776 on the DC as the main signal.** 4625 carries the source IP. For these attempts the DC's 4776 had an empty workstation field.
+
+### What these detections don't cover
+
+- Slow guessing that stays under the threshold.
+- One account attacked from many changing sources.
+- **Password guessing over Kerberos**, which writes events on the DC and no failed logon on the target. This is the biggest gap.
+- Any machine that isn't shipping logs. Nothing alerts yet when a source goes quiet.
+
+## 8. In progress: Checkmk → Graylog
+
+Checkmk sees host and agent problems, but Graylog and Iroh can't see Checkmk yet. Next:
+
+1. Send Checkmk state changes into Graylog, plus one detection: an agent going quiet while its host is still up.
+2. Ship Checkmk's audit log into Graylog.
+3. Let Iroh read Checkmk directly, read-only.
+
+## Roadmap
+
+1. Checkmk → Graylog (above).
+2. Second detection: Kerberos password guessing on the domain controller.
+3. Alert when a log source stops sending.
+4. TLS on Graylog, Checkmk and the console; off-box backups.
+
+## Lessons learned
+
+- **Check the hardware before committing to a plan.** Reading the laptop's memory layout changed the whole design.
+- **Build beside the old system, not on top of it.** The old firewall was one cable away until the new one proved itself.
+- **Prove which layer blocked it.** A failed ping is not evidence. A hit on a named firewall rule is.
+- **A firewall rule does nothing until you click Apply.** Learned twice.
+- **Predict the evidence before running the test.** A wrong prediction is a finding. With no prediction, it's just a demo.
+- **Baseline before choosing a threshold.** The allowlist and thresholds came from what normal days looked like.
+- **Read the config back before saving it.** Two look-alike field names would have made an alert that never fires.
+- **Silence only counts after the alert has run over the attack.** An empty alerts page five seconds after an attack proves nothing.
+
+## Stack
+
+Proxmox VE 9.2 · OPNsense 26.7 · Graylog 7.2 (Data Node, MongoDB, Docker on Ubuntu) · Graylog Sidecar + Winlogbeat · Filebeat · Checkmk 2.5 · Hermes Agent + Ollama · Windows Server 2022 · Windows 11 · Kali Linux · Hyper-V · Netgear GS108
+
+---
+
+More of my work: [github.com/yossefhabib](https://github.com/yossefhabib) · [JuiceBot](https://github.com/yossefhabib/JuiceBot-AI)
