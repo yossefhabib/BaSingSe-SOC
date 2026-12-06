@@ -1,10 +1,10 @@
 # BaSingSe SOC
 
-A home security operations lab I built to practise the whole loop: collect the logs, watch the hosts, attack my own machines, write the detection, prove it fires, and write down what it misses.
+A home security operations lab I built to practise the whole loop: collect the logs, watch the hosts, attack my own machines, and detect it.
 
 It runs on a $180 used mini PC with a firewall, a SIEM, host monitoring and a local AI assistant that can query the logs, all as VMs. The attack lab runs on my desktop.
 
-*Status: November 2026. My detailed build notes and configs are in a private repo. This page is the summary.*
+*Status: December 2026. This repo is the build. The detections I test on it are in **[BaSingSe-Detections](https://github.com/yossefhabib/BaSingSe-Detections)**. My detailed build notes and configs are in a private repo.*
 
 ---
 
@@ -15,10 +15,10 @@ It runs on a $180 used mini PC with a firewall, a SIEM, host monitoring and a lo
 | **Hypervisor** | Lenovo ThinkCentre M920q (i7-8700T, 32 GB, 1 TB NVMe) running **Proxmox VE 9.2** |
 | **Firewall** | **OPNsense 26.7** as a VM. Every lab connection to the internet goes through it and is logged |
 | **SIEM** | **Graylog 7.2** as a VM, on 24/7 |
-| **Monitoring** | **Checkmk 2.5** as a VM, watching 7 hosts |
+| **Monitoring** | **Checkmk 2.5** as a VM, watching 7 hosts. Its alert history and audit log go into Graylog |
 | **AI assistant** | **Hermes Agent** ("Iroh") as a VM. It queries Graylog read-only, using a model that runs locally on my desktop's GPU |
 | **Attack lab** | Hyper-V on my desktop: a Windows Server 2022 domain controller, a Windows 11 target, Kali |
-| **First detection** | Password guessing against RDP (MITRE ATT&CK T1110). Three detections, each tested **2 of 2** |
+| **Detections** | In their own repo: **[BaSingSe-Detections](https://github.com/yossefhabib/BaSingSe-Detections)** |
 
 ```mermaid
 flowchart LR
@@ -40,6 +40,7 @@ flowchart LR
     FW -- firewall logs --> GL
     DC -- Windows logs --> GL
     WIN -- Windows logs --> GL
+    CMK -- alert history + audit log --> GL
     KALI -. attacks on an isolated network .-> WIN
     CMK -. watches .-> FW
     CMK -. watches .-> GL
@@ -160,6 +161,7 @@ Graylog runs in its own VM (Graylog, Data Node and MongoDB in Docker on Ubuntu),
 | Windows Events | The DC and the Windows 11 target | Winlogbeat, managed centrally with Graylog Sidecar |
 | JuiceBox Host | My desktop (Security and System logs) | Sidecar + Winlogbeat |
 | MiniJuiceBox | My Linux mini server | Filebeat |
+| Checkmk | Checkmk's alert history and audit log | Filebeat on the Checkmk VM, split into fields by a Graylog pipeline |
 
 **About 90% of the raw firewall log was noise:** blocked multicast and broadcast chatter from the house network. A four-stage pipeline splits each firewall line into fields (action, interface, zone, addresses, ports) and drops the noise, which kept the real blocked traffic visible and the disk small.
 
@@ -175,6 +177,14 @@ Graylog runs in its own VM (Graylog, Data Node and MongoDB in Docker on Ubuntu),
 - **Proxmox backups run nightly in two jobs:** one for the firewall and Graylog, one for Checkmk and Iroh. They're on the same disk for now, so they protect against my mistakes, not against the disk failing. An off-box copy is on the roadmap.
 
 <img width="2546" height="1073" alt="19 all 7 hosts are up and running on checkmk" src="https://github.com/user-attachments/assets/301c2815-34c7-4ac9-8554-ae4d3f018ac3" />
+
+### Checkmk's history in Graylog
+
+Checkmk knows when a host or an agent goes down; Graylog didn't. Now **Filebeat on the Checkmk VM ships Checkmk's alert history and its audit log** (who changed what in the monitoring) into Graylog, where a pipeline splits each line into fields: host, service, state, hard or soft, and the check's output.
+
+- **Small:** about 11 MB a month.
+- **Noisy where it matters:** 71% of the lines came from two flapping checks on one host (a CPU temperature threshold and a Docker network interface). Every query on this stream filters them out until I fix the checks.
+- **Proved, not assumed:** I checked that a day's log rotation didn't lose or double any lines, and that Filebeat comes back on its own after a reboot.
 
 ## 6. Iroh: a local AI assistant for the SIEM
 
@@ -199,96 +209,33 @@ It didn't connect on the first try. First Graylog answered `403 Not authorized`:
 
 I honestly vibe coded the console. It keeps it personal for me, and it isn't exposed to the internet: it's only reachable from two machines on my home network.
 
+It grew into three views:
+
+- **Chat** with Iroh, with a Pause button for the morning video run.
+- **Dashboard:** every monitored device with its live Checkmk state, and a panel per device with its checks and CPU history. Checkmk is read through a read-only user, and the check text is cleaned before it reaches the browser (no MAC addresses or account IDs).
+- **Lab map:** the whole lab drawn as one picture: hosts, networks, which log source feeds which stream, backups, and recent alerts. A coverage mode shows which parts of the lab have a detection and which don't. It reads Graylog and Proxmox with read-only keys of its own.
+
 <img width="2524" height="1160" alt="23 Pausing hermes test" src="https://github.com/user-attachments/assets/d9ff1dbd-7b15-4ed3-aaf3-495a97804252" />
 
-## 7. First detection: password guessing against RDP (T1110)
+[Put iroh photos/videos around here]
 
-Kali brute-forces and sprays RDP on the Windows 11 target. Graylog has to say who attacked, which account, which machine, and whether the attacker got in.
+**What the console taught me:**
 
-| | Detection | Logic |
-|-|-|-|
-| **A** | Brute force (T1110.001) | 10 or more failed logons for one account from one source in 10 minutes |
-| **B** | Password spray (T1110.003) | One source failing against 5 or more different accounts in 20 minutes |
-| **C** | Follow-up | A successful network or RDP logon to the target from any source not on a baseline allowlist |
+- **A test bench is only as good as its fakes.** Graylog's API returns times without a time zone (they're UTC). My fake returned proper ones, so the bench passed. A read-only check against the real API caught it before I deployed.
+- **And the fakes have to match the same way, too.** Graylog matches keyword fields on the whole value: searching `ALERT` finds nothing where the field says `SERVICE ALERT`. My fake matched loosely, so one feed on the Lab map passed every test and is empty in real use (fix planned). Now every query gets run once against real data.
 
-Before building anything, I wrote down what I expected each attack to leave behind, and tested each prediction.
+## 7. Detections
 
-### Getting the evidence first
+The detection work lives in its own repo: **[BaSingSe-Detections](https://github.com/yossefhabib/BaSingSe-Detections)**.
 
-- **Default Windows audit policy hid half the evidence.** Out of the box, neither the DC nor the target logged failed NTLM or Kerberos checks. I turned failure auditing on, on both.
-- **The first failed logon from Kali** confirmed my first two predictions: logon type 3 (not 10), and the source IP and workstation name present on the event.
-
-<img width="1377" height="873" alt="24 Turning on failed logins audits on dc and did the same with win target" src="https://github.com/user-attachments/assets/da9d7960-b6b4-4faa-ae82-f71d62856147" />
-
-<img width="2527" height="1181" alt="25 used xfreerdp3 to send a failed signin attempt to windows target" src="https://github.com/user-attachments/assets/a0a4a76e-f64c-4356-b6d4-3d7f0f165546" />
-
-### Building the detection
-
-Each detection is a scheduled Graylog event definition, grouped by attacker IP, account and target host, so the alert says who, against whom, and where.
-
-<img width="1898" height="903" alt="26 Event definition summery" src="https://github.com/user-attachments/assets/78e35989-e520-4f00-9636-f047b1190a45" />
-
-### Running the attacks
-
-Hydra against a local account, nxc against a domain account, and an nxc spray across seven names. The real password was the last entry on each list, so detection C gets a success to catch. (Passwords are blacked out; both accounts were rotated after the runs.)
-
-<img width="1492" height="598" alt="27 ran a lil brute force test to see the logs in graylog" src="https://github.com/user-attachments/assets/aa6cb75d-d814-4185-b871-5c6f747d2537" />
-
-<img width="1351" height="502" alt="28 Sent a brute force attack in call to my target pc using nxc" src="https://github.com/user-attachments/assets/e0f209d2-207e-4a38-9e0c-315e54a81795" />
-
-### Results
-
-Every test ran on two separate days (two passes).
-
-| Test | Expected | Result |
-|-|-|-|
-| Brute force, local account (Hydra) | A, then C on the success | **A 2 of 2**, **C 1 of 1** |
-| Brute force, domain account (nxc) | A, then C on the success | **2 of 2** |
-| Password spray, 7 names (nxc) | B | **B 2 of 2** |
-| B during the brute-force runs | silent | silent |
-| Baseline, normal activity | all silent | highest failed-logon group was 3, well under 10 |
-| Account lockout | none (lab has no lockout policy) | none |
-
-- **Time to alert:** A from 46 s to about 4.5 minutes, B from about 2.5 to 9 minutes, C within one 5-minute cycle. The spread comes from where the attack lands in each alert's schedule.
-- **119 failed logons** across both passes, all from Kali. The dashboard counts matched my run log exactly.
-- **88% "wrong password", 12% "no such user"**, which is what you'd expect from a focused attack plus a spray of made-up names.
-- **Threshold edges** (9 failures stays silent, 10 fires) are confirmed from the alert configuration. My test runs for those overlapped, so I don't count them as tested.
-
-<img width="2545" height="1136" alt="29 Brute force detected" src="https://github.com/user-attachments/assets/2e7808fc-0381-4051-a96f-c538000f10a2" />
-
-<img width="2531" height="1018" alt="30 Brute force alerts in graylog" src="https://github.com/user-attachments/assets/e72d83fb-276a-471b-968a-92b637c42700" />
-
-<img width="2550" height="1243" alt="31 Created a mini widget dashboard page" src="https://github.com/user-attachments/assets/5ae72cc8-85cc-4a96-9925-f0e243b41fa9" />
-
-### What I found along the way
-
-- **Failed RDP logons are logon type 3, not type 10.** With Network Level Authentication the password is checked before a desktop session exists. Rules that filter on type 10 miss these attacks.
-- **Log shipping lag decides how an alert must be scheduled.** Events arrived ~1–15 s late on a warm VM and ~70 s late right after boot. Each alert searches a window twice as long as its interval, so nothing falls between checks. The cost is that each attack raises two events.
-- **Windows writes the username exactly as the attacker typed it.** `JDOE` and `jdoe` count as different accounts, which splits a brute-force count. The fix is to lower-case usernames in the pipeline (not built yet).
-- **Tools leave their own noise.** nxc added a failed logon as `user` on every run, so I count attempts from the logs, not the wordlist.
-- **4625 on the target beats 4776 on the DC as the main signal.** 4625 carries the source IP. For these attempts the DC's 4776 had an empty workstation field.
-
-### What these detections don't cover
-
-- Slow guessing that stays under the threshold.
-- One account attacked from many changing sources.
-- **Password guessing over Kerberos**, which writes events on the DC and no failed logon on the target. This is the biggest gap.
-- Any machine that isn't shipping logs. Nothing alerts yet when a source goes quiet.
-
-## 8. In progress: Checkmk → Graylog
-
-Checkmk sees host and agent problems, but Graylog and Iroh can't see Checkmk yet. Next:
-
-1. Send Checkmk state changes into Graylog, plus one detection: an agent going quiet while its host is still up.
-2. Ship Checkmk's audit log into Graylog.
-3. Let Iroh read Checkmk directly, read-only.
+The first one is password guessing against RDP (MITRE ATT&CK T1110): three Graylog alerts for brute force, password spray and a successful logon from an unexpected source, each fired on two separate test days. Next is an alert for a monitoring agent being switched off while its host stays up, built on the Checkmk stream above.
 
 ## Roadmap
 
-1. Checkmk → Graylog (above).
-2. Second detection: Kerberos password guessing on the domain controller.
-3. Alert when a log source stops sending.
-4. TLS on Graylog, Checkmk and the console; off-box backups.
+1. Let Iroh read Checkmk directly, read-only (today it can search Checkmk's history in Graylog).
+2. Fix the two noisy Checkmk checks.
+3. TLS on Graylog, Checkmk and the console; off-box backups.
+4. Put my Linux mini server behind the lab firewall too.
 
 ## Lessons learned
 
@@ -296,10 +243,7 @@ Checkmk sees host and agent problems, but Graylog and Iroh can't see Checkmk yet
 - **Build beside the old system, not on top of it.** The old firewall was one cable away until the new one proved itself.
 - **Prove which layer blocked it.** A failed ping is not evidence. A hit on a named firewall rule is.
 - **A firewall rule does nothing until you click Apply.** Learned twice.
-- **Predict the evidence before running the test.** A wrong prediction is a finding. With no prediction, it's just a demo.
-- **Baseline before choosing a threshold.** The allowlist and thresholds came from what normal days looked like.
-- **Read the config back before saving it.** Two look-alike field names would have made an alert that never fires.
-- **Silence only counts after the alert has run over the attack.** An empty alerts page five seconds after an attack proves nothing.
+- **Test against the real thing, not only a mock.** Both console bugs passed a test bench and failed on real data.
 
 ## Stack
 
@@ -307,4 +251,4 @@ Proxmox VE 9.2 · OPNsense 26.7 · Graylog 7.2 (Data Node, MongoDB, Docker on Ub
 
 ---
 
-More of my work: [github.com/yossefhabib](https://github.com/yossefhabib) · [JuiceBot](https://github.com/yossefhabib/JuiceBot-AI)
+More of my work: [BaSingSe-Detections](https://github.com/yossefhabib/BaSingSe-Detections) · [github.com/yossefhabib](https://github.com/yossefhabib) · [JuiceBot](https://github.com/yossefhabib/JuiceBot-AI)
