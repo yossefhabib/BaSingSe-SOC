@@ -82,7 +82,7 @@ So I replanned around a dedicated box. FREEZE stayed untouched as the rollback u
 
 ## 2. The hardware
 
-- **ThinkCentre M920q, bought it used for $180.** It was listed as a 16 GB but when I plugged it in and checked, it had 32 GB! A very pleasant surprise however the storage went the other way: listed at 512 GB, it arrived with 256 GB which in my situation wasn't that big a deal since it wasn't getting swapped either way.
+- **ThinkCentre M920q, bought it used for $180.** It was listed as a 16 GB but when I plugged it in and checked, it had 32 GB! A very pleasant surprise however the storage went the other way: listed at 512 GB, it arrived with 256 GB which in my situation wasn't that big a deal since it was getting swapped either way.
 - **Proxmox VE 9.2** instead of Ubuntu + KVM: same hypervisor underneath, but adding a guest takes minutes in the web UI, and snapshots and scheduled backups are built in.
 - **The USB NIC from FREEZE moved over.** I planned a PCIe riser and a dual-port Intel card. On Linux the same USB adapter has been stable, so I didn't buy them.
 
