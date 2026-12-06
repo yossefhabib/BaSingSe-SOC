@@ -129,7 +129,7 @@ The rules I care most about:
 
 ### The rule I forgot to apply
 
-I wrote the new MON rules, pinged the firewall from the hypervisor, and got nothing. The rules were right. I just hadn't clicked **Apply**. In OPNsense a rule does nothing until you do.
+I wrote the new MON rules, pinged the firewall from the hypervisor, and got nothing. The rules were right. I just didn't click **Apply** in OPNsense and wasted 30 min trying to figure out why 🙃
 
 <img width="773" height="297" alt="10 Failed, didnt go through after setting up the rules" src="https://github.com/user-attachments/assets/6895c1cf-4ed6-4100-97d6-6f250fbef987" />
 
