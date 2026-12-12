@@ -236,7 +236,7 @@ Every monitored device with its live Checkmk state, and a panel per device with 
  
 #### Lab map
  
-The whole lab drawn as one picture: hosts, networks, which log source feeds which stream, backups, and recent alerts. A coverage mode shows which parts of the lab have a detection and which don't. It reads Graylog and Proxmox with read-only keys of its own.
+This is my favorite part. The whole lab drawn as one picture: hosts, networks, which log source feeds which stream, backups, and recent alerts. A coverage mode shows which parts of the lab have a detection and which don't. It reads Graylog and Proxmox with read-only keys of its own.
  
 <img width="2553" height="1222" alt="27 Iroh lab map" src="https://github.com/user-attachments/assets/6af55656-e130-48f7-92f8-de35de3938ab" />
  
