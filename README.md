@@ -262,8 +262,8 @@ The first one is password guessing against RDP (MITRE ATT&CK T1110): three Grayl
  
 ## Lessons learned
  
-- **Check the hardware before committing to a plan.** Reading the laptop's memory layout changed the whole design.
-- **Build beside the old system, not on top of it.** The old firewall was one cable away until the new one proved itself.
+- **Know the bigger picture before committing to a plan** After setting up OPNsense on my laptop I realized I wanted to do a lot more and the laptop wouldn't be the best option. So REBUILD! 
+- **Where there's a will, there's a way** Instead of using my old laptop or buying a new piece for a separate firewall box I was able to route the Prox traffic through its own VM 🤯.
 - **Prove which layer blocked it.** A failed ping is not evidence. A hit on a named firewall rule is.
 - **A firewall rule does nothing until you click Apply.** Learned twice 🙃.
 - **Test against the real thing, not only a mock.** Both console bugs passed a test bench and failed on real data.
