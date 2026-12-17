@@ -7,6 +7,24 @@ It runs on a $180 used mini PC with a firewall, a SIEM, host monitoring and a lo
 *Status: December 2026. This repo is the build. The detections I test on it are in **[BaSingSe-Detections](https://github.com/yossefhabib/BaSingSe-Detections)**. My detailed build notes and configs are in a private repo.*
  
 ---
+#### Local AI SOC Chat
+  
+<img width="1916" height="903" alt="25 Iroh console chat" src="https://github.com/user-attachments/assets/84ebcf6b-3b6d-4542-9485-2d70327bbb78" />
+ 
+ 
+▶ **[Watch the chat demo on YouTube](https://youtu.be/lIxy6WSstRA)**
+ 
+#### Dashboard
+  
+<img width="1892" height="908" alt="26 Iroh console dashboard" src="https://github.com/user-attachments/assets/8024c765-aca9-466b-8437-a26c6f80251d" />
+ 
+▶ **[Watch the dashboard demo on YouTube](https://youtu.be/-fkYrk66xiY)**
+ 
+#### Lab map: My favorite part 
+  
+<img width="2553" height="1222" alt="27 Iroh lab map" src="https://github.com/user-attachments/assets/6af55656-e130-48f7-92f8-de35de3938ab" />
+ 
+▶ **[Watch the lab map demo on YouTube](https://youtu.be/6ZnImictXFs)**
  
 ## At a glance
  
