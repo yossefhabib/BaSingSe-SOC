@@ -233,7 +233,7 @@ I honestly vibe coded the console. It keeps it personal for me, and it isn't exp
 
 <img width="2524" height="1160" alt="23 Pausing hermes test" src="https://github.com/user-attachments/assets/d9ff1dbd-7b15-4ed3-aaf3-495a97804252" />
  
-I ended up tweaking it a lot more and it grew into three tabs. I have each with a short demo video.
+I ended up tweaking it a lot more and it grew into three tabs. This is v7. I have each tab with a short demo video.
  
 #### Chat
  
